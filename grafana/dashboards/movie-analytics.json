@@ -1,0 +1,175 @@
+{
+  "uid": "movie-analytics",
+  "title": "Online Cinema Analytics",
+  "schemaVersion": 39,
+  "timezone": "utc",
+  "refresh": "30s",
+  "time": {
+    "from": "now-14d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Retention Cohort Heatmap",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "refId": "A",
+          "editorType": "sql",
+          "rawSql": "SELECT toString(day) AS Cohort,\n    maxIf(value, metric = 'retention' AND dimension = '0') AS `Day 0`,\n    maxIf(value, metric = 'retention' AND dimension = '1') AS `Day 1`,\n    maxIf(value, metric = 'retention' AND dimension = '2') AS `Day 2`,\n    maxIf(value, metric = 'retention' AND dimension = '3') AS `Day 3`,\n    maxIf(value, metric = 'retention' AND dimension = '4') AS `Day 4`,\n    maxIf(value, metric = 'retention' AND dimension = '5') AS `Day 5`,\n    maxIf(value, metric = 'retention' AND dimension = '6') AS `Day 6`,\n    maxIf(value, metric = 'retention' AND dimension = '7') AS `Day 7`\nFROM daily_metrics\nWHERE $__timeFilter(toDateTime(day, 'UTC'))\nGROUP BY day\nHAVING countIf(metric = 'cohort_size' AND value > 0) > 0\nORDER BY day",
+          "queryType": "table",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^Day [0-7]$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "light-blue",
+                      "value": 0
+                    },
+                    {
+                      "color": "blue",
+                      "value": 0.25
+                    },
+                    {
+                      "color": "purple",
+                      "value": 0.5
+                    },
+                    {
+                      "color": "green",
+                      "value": 0.75
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Daily active users",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "refId": "A",
+          "editorType": "sql",
+          "rawSql": "SELECT toDateTime(day, 'UTC') AS time, value AS DAU\nFROM daily_metrics\nWHERE metric = 'dau' AND $__timeFilter(time)\nORDER BY time",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "View conversion",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "refId": "A",
+          "editorType": "sql",
+          "rawSql": "SELECT toDateTime(day, 'UTC') AS time, value AS Conversion\nFROM daily_metrics\nWHERE metric = 'view_conversion' AND $__timeFilter(time)\nORDER BY time",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,201 @@
+name: movie-analytics
+
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 24
+
+x-kafka: &kafka
+  image: confluentinc/cp-kafka:7.8.1
+  healthcheck:
+    <<: *health
+    test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+    start_period: 20s
+    timeout: 12s
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka1:9093,2@kafka2:9093,3@kafka3:9093
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
+  KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+
+x-app: &app
+  image: movie-analytics-app
+  build: .
+
+x-brokers: &brokers kafka1:9092,kafka2:9092,kafka3:9092
+x-registry: &registry http://schema-registry:8081
+x-clickhouse: &clickhouse
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_USER: movie
+  CLICKHOUSE_PASSWORD: movie-local
+
+services:
+  kafka1:
+    <<: *kafka
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: "1"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka1:9092
+    volumes:
+      - kafka1:/var/lib/kafka/data
+
+  kafka2:
+    <<: *kafka
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: "2"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka2:9092
+    volumes:
+      - kafka2:/var/lib/kafka/data
+
+  kafka3:
+    <<: *kafka
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: "3"
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka3:9092
+    volumes:
+      - kafka3:/var/lib/kafka/data
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.8.1
+    depends_on:
+      kafka1: {condition: service_healthy}
+      kafka2: {condition: service_healthy}
+      kafka3: {condition: service_healthy}
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: "PLAINTEXT://kafka1:9092,PLAINTEXT://kafka2:9092,PLAINTEXT://kafka3:9092"
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: "3"
+      SCHEMA_REGISTRY_HEAP_OPTS: "-Xms128m -Xmx256m"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/subjects"]
+
+  kafka-init:
+    <<: *app
+    command: ["python", "bootstrap.py"]
+    environment: &kafka-app-env
+      KAFKA_BROKERS: *brokers
+      SCHEMA_REGISTRY: *registry
+    depends_on:
+      schema-registry: {condition: service_healthy}
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    environment:
+      <<: *clickhouse
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - ./sql/clickhouse.sql:/docker-entrypoint-initdb.d/01-movie.sql:ro
+      - ./sql/kafka-consumer.xml:/etc/clickhouse-server/config.d/kafka-consumer.xml:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --query "SELECT count() FROM daily_metrics"']
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_USER: movie
+      POSTGRES_PASSWORD: movie-local
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./sql/postgres.sql:/docker-entrypoint-initdb.d/01-movie.sql:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "movie", "-d", "analytics"]
+
+  minio:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: movieadmin
+      MINIO_ROOT_PASSWORD: movie-local
+    volumes:
+      - minio:/data
+    ports:
+      - "127.0.0.1:9001:9001"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "silo", "healthcheck", "ready"]
+
+  producer:
+    <<: *app
+    command: ["uvicorn", "producer:app", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      <<: *kafka-app-env
+      GENERATE_EVENTS: "${GENERATE_EVENTS:-true}"
+      GENERATOR_INTERVAL_SECONDS: "${GENERATOR_INTERVAL_SECONDS:-5}"
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+
+  analytics:
+    <<: *app
+    command: ["uvicorn", "analytics:app", "--host", "0.0.0.0", "--port", "8081"]
+    environment:
+      <<: *clickhouse
+      POSTGRES_DSN: postgresql://movie:movie-local@postgres:5432/analytics
+      S3_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: movieadmin
+      AWS_SECRET_ACCESS_KEY: movie-local
+      AGGREGATION_INTERVAL_SECONDS: "${AGGREGATION_INTERVAL_SECONDS:-120}"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8081/health', timeout=3)"]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.15.0
+    depends_on:
+      clickhouse: {condition: service_healthy}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+
+  pipeline-test:
+    <<: *app
+    profiles: [test]
+    command: ["python", "test_pipeline.py"]
+    environment:
+      <<: *clickhouse
+      PRODUCER_URL: http://producer:8080
+    depends_on:
+      producer: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+
+volumes:
+  kafka1:
+  kafka2:
+  kafka3:
+  clickhouse:
+  postgres:
+  minio:

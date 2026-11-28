@@ -1,0 +1,8 @@
+fastapi==0.115.12
+uvicorn==0.34.2
+confluent-kafka==2.8.2
+fastavro==1.10.0
+requests==2.32.4
+clickhouse-connect==0.8.18
+psycopg[binary]==3.2.9
+boto3==1.38.23
