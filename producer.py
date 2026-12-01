@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import requests
 from confluent_kafka import KafkaException, Producer
 from fastapi import FastAPI, HTTPException
-from fastavro import parse_schema, schemaless_writer
+from fastavro import parse_schema, schemaless_writer, validate
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from bootstrap import BROKERS, REGISTRY, SCHEMA, SUBJECT, TOPIC
@@ -67,7 +67,8 @@ class Publisher:
         record["timestamp"] = event.timestamp.astimezone(UTC)
         payload = io.BytesIO()
         payload.write(self.header)
-        schemaless_writer(payload, schema, record, validator=True)
+        validate(record, schema)
+        schemaless_writer(payload, schema, record)
         delivery = []
         with self.lock:
             self.kafka.produce(
